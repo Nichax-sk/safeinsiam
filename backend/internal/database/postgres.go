@@ -69,9 +69,24 @@ func NewPostgresPool(
 		return pool.Ping(pingCtx)
 	}
 
-	// The error's text can name the host, user and database and carry
-	// server messages, so only its classification and type names are logged.
-	onRetry := func(attempt int, wait time.Duration, err error) {
+	attempts, err := retry(
+		ctx, connectAttempts, retryInitialDelay, retryMaxDelay, ping, IsRetryable,
+		retryLogger(logger),
+	)
+	if err != nil {
+		pool.Close()
+		return nil, newStartupError(opConnect, attempts, err)
+	}
+
+	return pool, nil
+}
+
+// retryLogger returns the onRetry callback for retry that logs a startup
+// ping failure. The error's text can name the host, user and database and
+// carry server messages, so only its classification and type names are
+// logged.
+func retryLogger(logger *slog.Logger) func(attempt int, wait time.Duration, err error) {
+	return func(attempt int, wait time.Duration, err error) {
 		class := Classify(err)
 		attrs := []any{
 			"attempt", attempt,
@@ -85,21 +100,12 @@ func NewPostgresPool(
 		attrs = append(attrs, "error_type", errorTypeNames(err))
 		logger.Warn("database not ready, retrying", attrs...)
 	}
-
-	attempts, err := retry(
-		ctx, connectAttempts, retryInitialDelay, retryMaxDelay, ping, IsRetryable, onRetry,
-	)
-	if err != nil {
-		pool.Close()
-		return nil, newStartupError(opConnect, attempts, err)
-	}
-
-	return pool, nil
 }
 
-// buildPoolConfig builds the pool configuration from a URL so that every
-// value is escaped and pgx derives TLS settings from the real host.
-func buildPoolConfig(cfg config.Database) (*pgxpool.Config, error) {
+// connString builds the connection string from a URL so that every value
+// is escaped and pgx derives TLS settings from the real host. It holds the
+// password: never log it or put it in an error.
+func connString(cfg config.Database) string {
 	connURL := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(cfg.User, cfg.Password),
@@ -107,8 +113,12 @@ func buildPoolConfig(cfg config.Database) (*pgxpool.Config, error) {
 		Path:     "/" + cfg.Name,
 		RawQuery: url.Values{"sslmode": {cfg.SSLMode}}.Encode(),
 	}
+	return connURL.String()
+}
 
-	poolConfig, err := pgxpool.ParseConfig(connURL.String())
+// buildPoolConfig builds the application pool configuration.
+func buildPoolConfig(cfg config.Database) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(connString(cfg))
 	if err != nil {
 		// The error's text holds the connection string; NewPostgresPool
 		// wraps it in a startupError, which never shows that text.

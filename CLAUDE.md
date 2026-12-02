@@ -9,9 +9,9 @@ SafeInSiam is a monorepo laid out as follows:
 - `frontend/`: Nuxt 4 web app
 - `backend/`: Go API built on Gin
 - `docker-compose.yml` (repo root): defines the PostgreSQL service
-- `database/`: set aside for database-related files. It currently holds only the empty `migrations/` and `seeds/` folders.
+- `database/`: holds only the empty, untracked `migrations/` and `seeds/` folders. They are unused: SQL migrations live in `backend/internal/database/migrations/` (see section 5).
 
-The project is an early scaffold. The backend has only health-check endpoints and the frontend has one placeholder page. The approved MVP product scope, requirements and proposed API contract are documented in `docs/` (start at `docs/README.md`). They are not implemented yet: don't assume anything beyond what those documents state, and treat their open questions as undecided.
+The project is an early scaffold. The backend has only health-check endpoints and a database migration command (with no migrations yet), and the frontend has one placeholder page. The approved MVP product scope, requirements and proposed API contract are documented in `docs/` (start at `docs/README.md`). They are not implemented yet: don't assume anything beyond what those documents state, and treat their open questions as undecided.
 
 ## 2. Frontend (`frontend/`)
 
@@ -38,6 +38,7 @@ Go module `github.com/Nichax-sk/safeinsiam`, `go 1.27.3`.
 | github.com/gin-gonic/gin | v1.12.0 |
 | github.com/jackc/pgx/v5 (pgxpool) | v5.12.0 |
 | github.com/joho/godotenv | v1.5.1 |
+| github.com/pressly/goose/v3 | v3.30.2 (migrations; only the core package is imported) |
 
 Layout:
 
@@ -57,8 +58,11 @@ Layout:
 - `internal/database/postgres.go`: `NewPostgresPool` builds the pgx config from a `net/url` URL (never a formatted DSN), sets `application_name` and `statement_timeout`, and pings with bounded retry: 5 attempts, backoff 0.5s→4s, cancelled by `ctx`, and stopped at the first ping error `database.IsRetryable` rejects. MaxConnLifetime 1h, MaxConnIdleTime 30m, HealthCheckPeriod 1m. Every error it returns is safe to log (see Database errors below).
 - `internal/database/errors.go`: `Classify` and `IsRetryable` for pgx/PostgreSQL errors (see Database errors below).
 - `internal/logging/logging.go`: `log/slog` logger. Text in development and test, JSON in staging and production.
+- `cmd/migrate/main.go`: the migration command, `migrate [-timeout 15m] [-lock-timeout 5m] up|status`. It loads the same config as the API, logs to stderr, prints the `status` table to stdout, and exits 0 (success), 1 (failure) or 2 (usage). See section 5.
+- `internal/migrate/`: the goose-based runner (`New`, `Up`, `Status`, `LoadSources`), the advisory lock and the fixed-form `Error`/`UnknownVersionsError`.
+- `internal/database/migrationdb.go`: `OpenMigrationDB`, the migration command's `database/sql` connection (pgx stdlib), separate from the API pool. `internal/database/migrations.go`: `Migrations()`, the embedded `internal/database/migrations/` directory.
 
-CI (`.github/workflows/ci.yml`, Backend job) checks formatting and modules, then runs vet, unit tests, integration tests (against a `postgres:17-alpine` service) and the build; see section 7.
+CI (`.github/workflows/ci.yml`, Backend job) checks formatting and modules, then runs vet, unit tests, integration tests (against a `postgres:17-alpine` service), the build and a migration command smoke test; see section 7.
 
 Routes:
 
@@ -240,7 +244,12 @@ Environment variables `config.go` reads (the same names as the root `.env` and D
 - `docker-compose.yml` runs one service, `postgres` (`postgres:17-alpine`).
 - It binds to `127.0.0.1:${POSTGRES_PORT:-5432}`, stores data in the named volume `postgres_data`, and has a `pg_isready` healthcheck.
 - Credentials come from the root `.env` (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`), the same file the backend reads.
-- `database/migrations/` and `database/seeds/` exist but are empty (and untracked). No migration tool has been chosen yet.
+- **Migrations (M12):** goose v3, run only by `cmd/migrate`; the API never migrates on startup. Full design: [`docs/architecture/database-migrations.md`](docs/architecture/database-migrations.md).
+  - SQL files live in `backend/internal/database/migrations/` and are embedded in the binary. There are **no migrations yet** (M12 adds no tables). File rules: `NNNNN_description.sql`, sequential from `00001`, first annotation `-- +goose Up` (optionally preceded by one `-- +goose NO TRANSACTION`, its only allowed place); annotations must be spelled exactly (`Up`, `NO TRANSACTION`, `StatementBegin`, `StatementEnd`, case-sensitive, at the start of the line); `-- +goose Down` (forward-only) and `-- +goose ENVSUB` are rejected; see that directory's `README.md`. `go test ./...` validates the directory.
+  - `cd backend && go run ./cmd/migrate status` (read-only; never creates goose's `goose_db_version` table) and `go run ./cmd/migrate up` (applies pending migrations in order, each in its own transaction, under the PostgreSQL advisory lock `4097083626`; refuses to run if the database has applied versions the binary doesn't contain).
+  - Migration sessions: `application_name=safeinsiam-migrate`, `lock_timeout=10s`, `statement_timeout=0`, `TimeZone=UTC`, at most 2 connections. Errors and logs follow the database disclosure rules (operation, file, kind and SQLSTATE only).
+  - Run `up` with the new binary before rolling out the API, so migrations must stay compatible with the running API version. Deployment and a least-privilege role are open (OQ-28).
+- `database/migrations/` and `database/seeds/` at the repository root are empty, untracked and unused.
 
 ## 6. Local development
 
@@ -290,16 +299,17 @@ Local URLs:
 
 - Backend: `cd backend && go build ./...` (`/backend/bin/` is gitignored if you need an output directory)
 - Frontend: `npm run build`, `npm run generate`, `npm run preview`
-- **Backend unit tests:** `cd backend && go test ./...` (or `go test -race ./...`). These are unit tests only; none need a running PostgreSQL (config, logging, pool config and retry, router and health handlers, serve and shutdown).
-- **Backend integration tests:** files tagged `//go:build integration` (`internal/database/postgres_integration_test.go`, `internal/health/handler_integration_test.go`) require a reachable PostgreSQL:
+- **Backend unit tests:** `cd backend && go test ./...` (or `go test -race ./...`). These are unit tests only; none need a running PostgreSQL (config, logging, pool config and retry, router and health handlers, serve and shutdown, migration file validation, migration connection settings and the migrate command).
+- **Backend integration tests:** files tagged `//go:build integration` (`internal/database/postgres_integration_test.go`, `internal/health/handler_integration_test.go`, `internal/migrate/migrate_integration_test.go`) require a reachable PostgreSQL:
   - Run them from `backend/` with `go test -tags=integration ./...`, or with the race detector twice: `go test -race -tags=integration -count=2 ./...`. Vet them with `go vet -tags=integration ./...` (plain `go vet ./...` skips them).
   - **Name every integration test `TestIntegration…`.** CI runs only those (`-run '^TestIntegration'`), so a tagged test without the prefix never runs in CI.
   - Configure them only through environment variables. Required: `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB_USER`, `TEST_DB_PASSWORD`. Optional: `TEST_DB_SSLMODE` (default `disable`). They never load `.env` or read the app's `POSTGRES_*`/`DB_*` variables, and fail (not skip) when a required variable is missing.
   - Their pools use `MaxConns=2` and `MinConns=2`. They are read-only (`SELECT`, `SHOW`, `pg_sleep`, `pg_stat_activity`): no tables, writes or `SET`. Keep them that way.
+  - **Exception: the migration integration tests** (`internal/migrate/migrate_integration_test.go`) create tables, so each test creates its own database named `safeinsiam_migrate_test_<random>` on the `TEST_DB_*` server and drops exactly that database when it ends; the `TEST_DB_NAME` database is only used to issue `CREATE DATABASE`/`DROP DATABASE`. `TEST_DB_USER` therefore needs `CREATEDB` (the CI and Docker Compose users are superusers). Any new test that writes must follow the same pattern.
   - Point them at a dedicated test database, never a production one, e.g. one created with `docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" safeinsiam_test'`. Never commit real database credentials, and never print or expose `TEST_DB_PASSWORD`.
   - CI: the Backend job starts a `postgres:17-alpine` service with test-only credentials. `TEST_DB_*` is set only on the integration test step; the unit tests run separately without it.
 - **CI (`.github/workflows/ci.yml`):** two independent jobs on pushes and pull requests to `main`, with `contents: read` permissions.
-  - **Backend** (timeout 15 min): `gofmt -l .` must print nothing (CI only reports, it never reformats); `go mod tidy -diff` must show no change to `go.mod`/`go.sum`; then both `go vet` runs, `go test ./...` (results may come from the restored Go test cache), `go test -count=1 -tags=integration -run '^TestIntegration' ./...` (never cached, since the cache doesn't track database state) and `go build ./...`.
+  - **Backend** (timeout 15 min): `gofmt -l .` must print nothing (CI only reports, it never reformats); `go mod tidy -diff` must show no change to `go.mod`/`go.sum`; then both `go vet` runs, `go test ./...` (results may come from the restored Go test cache), `go test -count=1 -tags=integration -run '^TestIntegration' ./...` (never cached, since the cache doesn't track database state), `go build ./...`, and a migration command smoke test (builds `cmd/migrate` and runs `status`, `up`, `up`, `status` against the service database).
   - **Frontend** (timeout 10 min): `npm ci` and `npm run build` on Node 24.
   - Checkouts don't keep the job token (`persist-credentials: false`).
 - **Frontend tests:** none. There is no test framework or script.
@@ -308,6 +318,7 @@ Local URLs:
 ## 8. Coding conventions (as seen in the existing code)
 
 - Go: application packages live under `backend/internal/`.
+- Database schema: change it only through a new migration file in `backend/internal/database/migrations/` (never by hand, never by editing a merged migration), and keep `cmd/api` free of migration code.
 - Go: wrap errors with context, e.g. `fmt.Errorf("create database pool: %w", err)`.
 - Go: put a `context.WithTimeout` on every DB call (health ping 3s, startup ping 5s).
 - Go HTTP: register versioned API routes on `router.V1` and send every error response through `httpapi.WriteError`. Return client errors as `httpapi.NewError(code, message)`; the HTTP status is derived from the code. Any other error becomes a 500 `internal_error` with a fixed message. Don't log errors in handlers: `WriteError` records 5xx causes for the request logger, which logs each request once. Read the request ID with `httpapi.RequestIDFromContext(ctx)`; never generate one elsewhere.

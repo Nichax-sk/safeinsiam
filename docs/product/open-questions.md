@@ -31,6 +31,7 @@ Status: M11. Each question needs a decision before the work that depends on it s
 | OQ-25 | Do product descriptions need rich text (lists, links), and if so in what safe format? | SEC-12, admin editor | Product + engineering |
 | OQ-26 | For deductions that depend on a spouse's or parent's circumstances (TAX-16): are conditions asked as yes/no answers or as amounts? How are two parents (and possibly in-laws) represented? Is sharing a parent's deduction between siblings in scope? Should the result also show what the tax would be if the condition were met? Asking for amounts collects third-party personal data (SEC-03). | TAX-16, calculator inputs, `POST /tax/calculations` | Product + official verification + legal |
 | OQ-27 | When a new rule version is published within a tax year (TAX-18): may a reviewer re-verify unchanged deduction categories in bulk, or must each product be re-verified individually? May the new version be published before affected products are re-verified (they then show "under review"), or is publishing blocked until they are? | TAX-18, admin workflow | Product + engineering |
+| OQ-28 | How and by whom are database migrations run in staging and production (`cmd/migrate up` as a deployment step before the API rollout), and with which database role? Proposal: a dedicated migration role that owns the schema, and a separate least-privilege API role without DDL rights. Added in M12. | First deployment, first schema migration | Engineering |
 
 ## Assumptions made in M11
 

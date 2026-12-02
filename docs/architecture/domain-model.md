@@ -1,6 +1,6 @@
 # Domain model and entity relationships
 
-Status: **M11 proposal for review. Not implemented.** No migrations, tables or Go types exist for these entities. `database/migrations/` is still empty and no migration tool has been chosen. Column types are indicative PostgreSQL 17 types for review, not a schema.
+Status: **M11 proposal for review. Not implemented.** No migrations, tables or Go types exist for these entities. M12 added the migration mechanism (goose v3, `backend/internal/database/migrations/`, see [database-migrations.md](database-migrations.md)) but no migrations yet. Column types are indicative PostgreSQL 17 types for review, not a schema.
 
 Requirements behind each entity are in [insurance-data.md](../product/insurance-data.md) and [tax-calculation.md](../product/tax-calculation.md).
 

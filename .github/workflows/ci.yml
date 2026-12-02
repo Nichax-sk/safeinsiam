@@ -19,7 +19,9 @@ jobs:
         working-directory: backend
     services:
       # Test-only database for the integration tests. These credentials are
-      # throwaway values for this runner, not secrets.
+      # throwaway values for this runner, not secrets. The user is the
+      # superuser, so the migration integration tests can create and drop
+      # their own disposable databases.
       postgres:
         image: postgres:17-alpine
         env:
@@ -84,6 +86,25 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+      # Runs the real migration command against the CI service database:
+      # status (read-only), up twice (the second run must apply nothing),
+      # then status again. It runs after the read-only integration tests.
+      - name: Migration command smoke test
+        run: |
+          go build -o "$RUNNER_TEMP/migrate" ./cmd/migrate
+          "$RUNNER_TEMP/migrate" status
+          "$RUNNER_TEMP/migrate" up
+          "$RUNNER_TEMP/migrate" up
+          "$RUNNER_TEMP/migrate" status
+        env:
+          APP_ENV: test
+          DB_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: safeinsiam_test
+          POSTGRES_USER: safeinsiam_test
+          POSTGRES_PASSWORD: safeinsiam_test_only
+          DB_SSLMODE: disable
 
   frontend:
     name: Frontend (Nuxt)
