@@ -49,6 +49,9 @@ func WriteJSON(c *gin.Context, status int, v any) {
 // the cause's Go type names on the request, and the request logger includes
 // them in its single log entry for the request. Error text is never logged.
 //
+// Every error response it writes carries Cache-Control: no-store, including
+// the router's 404 and 405, CORS rejections and recovered panics.
+//
 // If the response has already started, WriteError only aborts the request,
 // leaving the status and body that were already written.
 func WriteError(c *gin.Context, err error) {
@@ -76,6 +79,9 @@ func WriteError(c *gin.Context, err error) {
 		})
 	}
 
+	// Error responses are never stored by browsers or shared caches (OQ-18).
+	// Set replaces any Cache-Control a handler chose for a success response.
+	c.Header("Cache-Control", "no-store")
 	c.AbortWithStatusJSON(status, errorEnvelope{Error: body})
 }
 

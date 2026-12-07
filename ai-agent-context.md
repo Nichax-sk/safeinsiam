@@ -133,10 +133,16 @@ read-only. - Migration integration tests isolated using a disposable
 test database. - No domain tables in M12 and no no-op migration just to
 initialize history.
 
-The general M12 direction is approved, but the detailed implementation
-plan still requires explicit approval. Verify current decisions; do not
-implement until the detailed plan is approved. Future milestones must
-follow M11 roadmap and open questions.
+M12 is complete and pushed to `main`.
+
+**M13 --- Catalog Foundation & Read API:** implemented (catalog
+migration `00001`, public read-only catalog endpoints).
+Decisions (OQ-12/16/17/18, interim OQ-03/OQ-11) are recorded in
+`docs/product/open-questions.md`; design in
+`docs/architecture/catalog.md`. Premium rates move to M14 (OQ-13), tax
+tables to M15 (TAX-02), admin users to M17 (OQ-07); quote requests stay
+blocked on legal and PDPA review. Future milestones must follow the M11
+roadmap and open questions, and each needs explicit approval.
 
 ## 8. Mandatory approval workflow
 

@@ -11,7 +11,7 @@ SafeInSiam is a monorepo laid out as follows:
 - `docker-compose.yml` (repo root): defines the PostgreSQL service
 - `database/`: holds only the empty, untracked `migrations/` and `seeds/` folders. They are unused: SQL migrations live in `backend/internal/database/migrations/` (see section 5).
 
-The project is an early scaffold. The backend has only health-check endpoints and a database migration command (with no migrations yet), and the frontend has one placeholder page. The approved MVP product scope, requirements and proposed API contract are documented in `docs/` (start at `docs/README.md`). They are not implemented yet: don't assume anything beyond what those documents state, and treat their open questions as undecided.
+The project is an early scaffold. The backend has health-check endpoints, a database migration command with the catalog schema (M13), and the public read-only catalog API (`/api/v1/categories`, `/api/v1/products`, `/api/v1/products/{slug}`); the frontend has one placeholder page. The approved MVP product scope, requirements and proposed API contract are documented in `docs/` (start at `docs/README.md`). Apart from what M12 and M13 implemented, they are not implemented yet: don't assume anything beyond what those documents state, and treat open questions as undecided unless `docs/product/open-questions.md` records a decision.
 
 ## 2. Frontend (`frontend/`)
 
@@ -44,7 +44,7 @@ Layout:
 
 - `cmd/api/main.go`: entrypoint. Loads config, builds the logger, sets up SIGINT/SIGTERM handling (a second signal force-quits), calls `app.Run`, and is the only place that calls `os.Exit`.
 - `internal/app/app.go`: `Run(ctx, cfg, logger) error` wires the DB pool and router, listens synchronously (so a port conflict returns an error), serves until `ctx` is cancelled, drains in-flight requests within `SHUTDOWN_TIMEOUT`, then closes the pool. The HTTP server timeouts are constants: read header 5s, read 15s, write 30s, idle 60s, max header 1 MiB.
-  `app.go` also maps `APP_ENV` to Gin mode and builds the HTTP handler in `newHandler`: the router with `DebugRoutes: health.Routes`, plus `health.Register(router.Engine, db)`.
+  `app.go` also maps `APP_ENV` to Gin mode and builds the HTTP handler in `newHandler(logger, httpCfg, db, v1Routes...)`: the router with `DebugRoutes: health.Routes`, plus `health.Register(router.Engine, db)`, then each `v1Routes` function registers feature routes on `router.V1`. `Run` passes the catalog handler's `Register`.
 - `internal/httpapi/router.go`: `NewRouter(Options{Logger, DebugRoutes, CORSAllowedOrigins, TrustedProxies})` returns `Router{Engine, V1}`. It sets up the shared middleware in this order: request ID, then security headers, then the slog request logger, then CORS (only when origins are configured), then panic recovery. It also configures trusted proxies (none by default; client IPs read from `X-Forwarded-For` only), sets up JSON 404 (`NoRoute`) and 405 (`NoMethod`, with Gin's `Allow` header), and creates the empty `/api/v1` group (`V1`) where versioned API routes register. `httpapi` never imports feature packages; it imports `internal/database` only to map database errors.
 - `internal/httpapi/requestid.go`: the request ID middleware and `RequestIDFromContext(ctx)`.
 - `internal/httpapi/recovery.go`: slog-based panic recovery, which replaces `gin.Recovery`.
@@ -53,6 +53,8 @@ Layout:
 - `internal/httpapi/errors.go`, `respond.go`: the API error type (`Error`, `NewError`, `Code`), `WriteJSON` and `WriteError`.
 - `internal/httpapi/dberror.go`: `DatabaseError(err)`, which maps classified database errors to API errors.
 - `internal/httpapi/decode.go`: `DecodeJSON(c, dst)` and `MaxJSONBodyBytes`, the only way handlers read a JSON request body (see Request bodies below).
+- `internal/catalog/`: the public catalog (M13). `repository.go` (`Reader`, `Repository` on the pgx pool, snapshot-only queries), `handler.go` (routes, query validation, Cache-Control, Asia/Bangkok date), `snapshot.go` (`ProductSnapshotV1`), `model.go` (response DTOs). Design: [`docs/architecture/catalog.md`](docs/architecture/catalog.md).
+- `internal/pagination/`: the list envelope `Page[T]`, `limit` parsing and the opaque slug cursor.
 - `internal/health/handler.go`: `Register(r, db Pinger)` adds the health routes at `PathLive` (`/health`) and `PathDB` (`/health/db`). `Routes` lists both, for logging configuration.
 - `internal/config/config.go`: reads and validates environment variables, reporting every error at once. Outside production it reads an env file (`ENV_FILE`, default `../.env` relative to the working directory) without modifying the process environment. Non-empty process variables take precedence over file values.
 - `internal/database/postgres.go`: `NewPostgresPool` builds the pgx config from a `net/url` URL (never a formatted DSN), sets `application_name` and `statement_timeout`, and pings with bounded retry: 5 attempts, backoff 0.5s→4s, cancelled by `ctx`, and stopped at the first ping error `database.IsRetryable` rejects. MaxConnLifetime 1h, MaxConnIdleTime 30m, HealthCheckPeriod 1m. Every error it returns is safe to log (see Database errors below).
@@ -68,7 +70,7 @@ Routes:
 
 - `GET /health`: liveness check
 - `GET /health/db`: pings the database (3s timeout); returns 503 if it can't connect
-- `/api/v1/*`: no routes yet
+- `GET /api/v1/categories`, `GET /api/v1/products`, `GET /api/v1/products/{slug}`: public catalog reads (M13). Public product data comes only from published revisions. No other `/api/v1` routes exist; `/admin` routes and `POST /quote-requests` are blocked (OQ-07, OQ-03 + legal review).
 
 The health responses (`{"status":…,"message":…}`) predate the error envelope and are kept unchanged for compatibility. Every other error response, including 404 and 405, uses the envelope:
 
@@ -76,7 +78,7 @@ The health responses (`{"status":…,"message":…}`) predate the error envelope
 {"error":{"code":"not_found","message":"Resource not found","request_id":"3QX7…","details":[]}}
 ```
 
-`request_id` is the request's ID (see Request ID below). Codes and statuses: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `payload_too_large` 413, `unsupported_media_type` 415, `validation_failed` 422, `too_many_requests` 429, `internal_error` 500, `service_unavailable` 503.
+`request_id` is the request's ID (see Request ID below). `WriteError` writes every envelope with `Cache-Control: no-store` (replacing any value a handler set), so 404, 405, CORS 403, recovered panics and feature errors are never cached. The legacy health responses don't use it and set no `Cache-Control`. Codes and statuses: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `payload_too_large` 413, `unsupported_media_type` 415, `validation_failed` 422, `too_many_requests` 429, `internal_error` 500, `service_unavailable` 503.
 
 Request ID:
 
@@ -129,7 +131,7 @@ That covers success, errors, 404/405, `HEAD`, empty bodies and recovered panics.
 - **Not set by the backend:**
   - `Strict-Transport-Security`, which belongs at the TLS-terminating proxy. The app serves plain HTTP and trusts no proxies.
   - `Referrer-Policy` and `Permissions-Policy`, which don't apply to JSON responses.
-  - `Cache-Control`, to be decided per route when feature routes arrive.
+  - `Cache-Control` on success responses, which is set per route by feature handlers (OQ-18): the catalog sets `public, max-age=300`. Every error envelope gets `Cache-Control: no-store` from `WriteError` (see below).
 - **Ownership:** a test fails if any non-test Go file other than `security.go` names these headers.
 
 CORS (in `cors.go`, installed only when `CORS_ALLOWED_ORIGINS` is set):
@@ -245,7 +247,7 @@ Environment variables `config.go` reads (the same names as the root `.env` and D
 - It binds to `127.0.0.1:${POSTGRES_PORT:-5432}`, stores data in the named volume `postgres_data`, and has a `pg_isready` healthcheck.
 - Credentials come from the root `.env` (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`), the same file the backend reads.
 - **Migrations (M12):** goose v3, run only by `cmd/migrate`; the API never migrates on startup. Full design: [`docs/architecture/database-migrations.md`](docs/architecture/database-migrations.md).
-  - SQL files live in `backend/internal/database/migrations/` and are embedded in the binary. There are **no migrations yet** (M12 adds no tables). File rules: `NNNNN_description.sql`, sequential from `00001`, first annotation `-- +goose Up` (optionally preceded by one `-- +goose NO TRANSACTION`, its only allowed place); annotations must be spelled exactly (`Up`, `NO TRANSACTION`, `StatementBegin`, `StatementEnd`, case-sensitive, at the start of the line); `-- +goose Down` (forward-only) and `-- +goose ENVSUB` are rejected; see that directory's `README.md`. `go test ./...` validates the directory.
+  - SQL files live in `backend/internal/database/migrations/` and are embedded in the binary. `00001_catalog_foundation.sql` (M13) creates the catalog tables and seeds only the four categories; see `docs/architecture/catalog.md`. File rules: `NNNNN_description.sql`, sequential from `00001`, first annotation `-- +goose Up` (optionally preceded by one `-- +goose NO TRANSACTION`, its only allowed place); annotations must be spelled exactly (`Up`, `NO TRANSACTION`, `StatementBegin`, `StatementEnd`, case-sensitive, at the start of the line); `-- +goose Down` (forward-only) and `-- +goose ENVSUB` are rejected; see that directory's `README.md`. `go test ./...` validates the directory.
   - `cd backend && go run ./cmd/migrate status` (read-only; never creates goose's `goose_db_version` table) and `go run ./cmd/migrate up` (applies pending migrations in order, each in its own transaction, under the PostgreSQL advisory lock `4097083626`; refuses to run if the database has applied versions the binary doesn't contain).
   - Migration sessions: `application_name=safeinsiam-migrate`, `lock_timeout=10s`, `statement_timeout=0`, `TimeZone=UTC`, at most 2 connections. Errors and logs follow the database disclosure rules (operation, file, kind and SQLSTATE only).
   - Run `up` with the new binary before rolling out the API, so migrations must stay compatible with the running API version. Deployment and a least-privilege role are open (OQ-28).
@@ -299,13 +301,13 @@ Local URLs:
 
 - Backend: `cd backend && go build ./...` (`/backend/bin/` is gitignored if you need an output directory)
 - Frontend: `npm run build`, `npm run generate`, `npm run preview`
-- **Backend unit tests:** `cd backend && go test ./...` (or `go test -race ./...`). These are unit tests only; none need a running PostgreSQL (config, logging, pool config and retry, router and health handlers, serve and shutdown, migration file validation, migration connection settings and the migrate command).
-- **Backend integration tests:** files tagged `//go:build integration` (`internal/database/postgres_integration_test.go`, `internal/health/handler_integration_test.go`, `internal/migrate/migrate_integration_test.go`) require a reachable PostgreSQL:
+- **Backend unit tests:** `cd backend && go test ./...` (or `go test -race ./...`). These are unit tests only; none need a running PostgreSQL (config, logging, pool config and retry, router and health handlers, serve and shutdown, migration file validation, migration connection settings, the migrate command, pagination and the catalog handlers with a fake reader).
+- **Backend integration tests:** files tagged `//go:build integration` (`internal/database/postgres_integration_test.go`, `internal/health/handler_integration_test.go`, `internal/migrate/migrate_integration_test.go`, `internal/catalog/repository_integration_test.go`) require a reachable PostgreSQL:
   - Run them from `backend/` with `go test -tags=integration ./...`, or with the race detector twice: `go test -race -tags=integration -count=2 ./...`. Vet them with `go vet -tags=integration ./...` (plain `go vet ./...` skips them).
   - **Name every integration test `TestIntegration…`.** CI runs only those (`-run '^TestIntegration'`), so a tagged test without the prefix never runs in CI.
   - Configure them only through environment variables. Required: `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB_USER`, `TEST_DB_PASSWORD`. Optional: `TEST_DB_SSLMODE` (default `disable`). They never load `.env` or read the app's `POSTGRES_*`/`DB_*` variables, and fail (not skip) when a required variable is missing.
   - Their pools use `MaxConns=2` and `MinConns=2`. They are read-only (`SELECT`, `SHOW`, `pg_sleep`, `pg_stat_activity`): no tables, writes or `SET`. Keep them that way.
-  - **Exception: the migration integration tests** (`internal/migrate/migrate_integration_test.go`) create tables, so each test creates its own database named `safeinsiam_migrate_test_<random>` on the `TEST_DB_*` server and drops exactly that database when it ends; the `TEST_DB_NAME` database is only used to issue `CREATE DATABASE`/`DROP DATABASE`. `TEST_DB_USER` therefore needs `CREATEDB` (the CI and Docker Compose users are superusers). Any new test that writes must follow the same pattern.
+  - **Exception: the migration and catalog integration tests** (`internal/migrate/migrate_integration_test.go`, `internal/catalog/repository_integration_test.go`) create tables or write fixtures, so each test creates its own database named `safeinsiam_migrate_test_<random>` or `safeinsiam_catalog_test_<random>` on the `TEST_DB_*` server and drops exactly that database when it ends; the `TEST_DB_NAME` database is only used to issue `CREATE DATABASE`/`DROP DATABASE`. `TEST_DB_USER` therefore needs `CREATEDB` (the CI and Docker Compose users are superusers). Any new test that writes must follow the same pattern.
   - Point them at a dedicated test database, never a production one, e.g. one created with `docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" safeinsiam_test'`. Never commit real database credentials, and never print or expose `TEST_DB_PASSWORD`.
   - CI: the Backend job starts a `postgres:17-alpine` service with test-only credentials. `TEST_DB_*` is set only on the integration test step; the unit tests run separately without it.
 - **CI (`.github/workflows/ci.yml`):** two independent jobs on pushes and pull requests to `main`, with `contents: read` permissions.

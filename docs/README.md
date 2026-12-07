@@ -1,6 +1,6 @@
 # SafeInSiam documentation
 
-Status: **M11 draft, documentation only.** These documents set the MVP product scope and the proposed API contract. Nothing described here is implemented yet, except the database migration mechanism (M12, [architecture/database-migrations.md](architecture/database-migrations.md)), which describes running code. The running code is described in [`CLAUDE.md`](../CLAUDE.md), and where these documents propose something that differs from the running code, the code is the current truth until a later milestone changes it.
+Status: **M11 draft, documentation only.** These documents set the MVP product scope and the proposed API contract. Nothing described here is implemented yet, except the database migration mechanism (M12, [architecture/database-migrations.md](architecture/database-migrations.md)) and the catalog schema and public read API (M13, [architecture/catalog.md](architecture/catalog.md)), which describe running code. Decisions taken since M11 are recorded in [product/open-questions.md](product/open-questions.md#decisions). The running code is described in [`CLAUDE.md`](../CLAUDE.md), and where these documents propose something that differs from the running code, the code is the current truth until a later milestone changes it.
 
 ## Approved product decisions
 
@@ -26,6 +26,7 @@ Status: **M11 draft, documentation only.** These documents set the MVP product s
 | 7 | Domain model and entity relationships | [architecture/domain-model.md](architecture/domain-model.md) |
 | 8 | API contract | [api/v1-contract.md](api/v1-contract.md) |
 | — | Database migrations (M12, implemented) | [architecture/database-migrations.md](architecture/database-migrations.md) |
+| — | Catalog foundation and read API (M13, implemented) | [architecture/catalog.md](architecture/catalog.md) |
 | 9 | Tax calculation requirements | [product/tax-calculation.md](product/tax-calculation.md) |
 | 10 | UI/UX requirements | [product/ui-ux.md](product/ui-ux.md) |
 | 11 | Compliance and security requirements | [product/compliance-security.md](product/compliance-security.md) |

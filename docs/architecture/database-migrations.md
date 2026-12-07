@@ -2,10 +2,8 @@
 
 Status: **implemented (M12).** This describes the running code in
 `backend/cmd/migrate`, `backend/internal/migrate` and
-`backend/internal/database`. M12 adds the migration mechanism only: there are
-**no migrations yet** and no domain tables. The first schema migration belongs
-to a later milestone, following [domain-model.md](domain-model.md) once its
-open questions are decided.
+`backend/internal/database`. M12 added the migration mechanism only. The first schema migration,
+`00001_catalog_foundation.sql`, came with M13; see [catalog.md](catalog.md).
 
 ## Decisions
 

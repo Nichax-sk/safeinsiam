@@ -1,6 +1,6 @@
 # Domain model and entity relationships
 
-Status: **M11 proposal for review. Not implemented.** No migrations, tables or Go types exist for these entities. M12 added the migration mechanism (goose v3, `backend/internal/database/migrations/`, see [database-migrations.md](database-migrations.md)) but no migrations yet. Column types are indicative PostgreSQL 17 types for review, not a schema.
+Status: **M11 proposal for review, partly implemented.** M13 implemented the catalog entities (InsuranceCategory, InsuranceProvider, Coverage, ProductSource, InsuranceProduct, ProductRevision, ProductCoverage, Exclusion, product–source links) in migration `00001_catalog_foundation.sql`; the implemented schema and its differences from this proposal are in [catalog.md](catalog.md): ProductRevision also freezes `category_code` and `provider_slug`, and its `admin_user_id` stays nullable without a foreign key until AdminUser exists (M17). OQ-12, OQ-16 and OQ-17 are decided ([open-questions.md](../product/open-questions.md#decisions)). The other entities are not implemented. Column types are indicative PostgreSQL 17 types for review, not a schema.
 
 Requirements behind each entity are in [insurance-data.md](../product/insurance-data.md) and [tax-calculation.md](../product/tax-calculation.md).
 

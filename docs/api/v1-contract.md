@@ -1,6 +1,6 @@
 # API contract: `/api/v1` (proposed)
 
-Status: **M11 proposal. Not implemented.** Today the backend serves only `GET /health` and `GET /health/db`, and `/api/v1` has no routes. This contract describes the MVP endpoints to build in later milestones. It reuses the existing conventions in [`CLAUDE.md`](../../CLAUDE.md) section 3 and does not change them.
+Status: **M11 proposal, partly implemented.** M13 implements `GET /api/v1/categories`, `GET /api/v1/products` and `GET /api/v1/products/{slug}` (sections 2.1 and 2.2, as amended there; design in [catalog.md](../architecture/catalog.md)). Every other endpoint here is still a proposal for later milestones. It reuses the existing conventions in [`CLAUDE.md`](../../CLAUDE.md) section 3 and does not change them.
 
 ## 1. Conventions
 
@@ -32,7 +32,7 @@ Status: **M11 proposal. Not implemented.** Today the backend serves only `GET /h
 - **Dates** are `YYYY-MM-DD` (Gregorian). Timestamps are RFC 3339 in UTC. Tax years are Gregorian integers (`2026`); the UI also shows the Buddhist Era year (B.E. 2569).
 - **Lists** return `{"items": [...], "next_cursor": "..."|null}` with `limit` (default 20, max 100) and opaque `cursor` query parameters.
 - **Identifiers** in URLs are slugs for public catalog resources and opaque IDs elsewhere.
-- **Caching.** `Cache-Control` is set per route (CLAUDE.md leaves it undecided). Proposed: public catalog `GET`s `public, max-age=300`; calculation and admin responses `no-store`. Final values: OQ-18.
+- **Caching (OQ-18, decided).** `Cache-Control` is set per route: public catalog `GET`s `public, max-age=300` on success; calculation and admin responses `no-store`. Every error envelope (including 404 and 405 from the router) is `no-store`. Health routes set none.
 - **Disclaimers in data.** Responses that contain an indicative premium or a tax estimate include a `disclaimer` object (`{"code": "...", "th": "...", "en": "..."}`) so no client can show the figure without the text.
 
 ## 2. Public endpoints
@@ -45,24 +45,41 @@ Status: **M11 proposal. Not implemented.** Today the backend serves only `GET /h
 {"items":[{"code":"health","name":{"th":"ประกันสุขภาพ","en":"Health Insurance"},"description":{"th":"…","en":"…"},"input_fields":["age","sex","plan_tier","payment_frequency"]}],"next_cursor":null}
 ```
 
-`input_fields` lists the inputs the category's estimate uses (rating factors: OQ-13).
+`input_fields` lists the inputs the category's estimate uses (rating factors: OQ-13). It is `[]` until OQ-13 is decided (M14). The four categories are the only seeded data; `description` is empty until approved copy exists.
 
 ### 2.2 Products
 
 `GET /api/v1/products?category=health&provider=…&limit=20&cursor=…` → 200
 
-Returns only `published` products inside their effective dates.
+Returns only `published` products inside their effective dates (compared with today's date in Asia/Bangkok).
+
+- Filters `category` (one of the four codes) and `provider` (a provider slug) match the values frozen in the published revision, not the current provider or category records. An unknown provider slug returns an empty page.
+- 422 `validation_failed` (no data is read) with one detail per invalid parameter: `category`, `provider` or `cursor` / `invalid_value`; `limit` / `invalid_value` (not digits) or `out_of_range` (outside 1–100). An empty or repeated parameter is invalid. Unknown parameters are ignored.
+- Ordered by `slug` (byte order). `cursor` is opaque.
+- Until insurer usage rights are verified (OQ-11), no products exist and the list is `{"items":[],"next_cursor":null}`.
 
 ```json
 {"items":[{"slug":"example-health-plus","category":"health","provider":{"slug":"example-life","name":{"th":"…","en":"…"}},"name":{"th":"…","en":"…"},"summary":{"th":"…","en":"…"},"last_updated_at":"2026-10-01","tax_eligibility":{"tax_year":2026,"status":"verified","deduction_category":"health_insurance_self","verified_against_rule_version":"2026.1"}}],"next_cursor":null}
 ```
 
 - Public product endpoints return only the content of each product's latest published revision. Unpublished admin edits never appear in them (INS-29).
+- `tax_eligibility` is `object | null` and always present. It is `null` when the product has no tax-eligibility data, which is always the case until M15 (TAX-02); it is never inferred (INS-26).
 - `tax_eligibility.status` is `verified`, `unverified`, `not_eligible` or `under_review`. `under_review` is derived when `verified_against_rule_version` is no longer the published rule version for that tax year (TAX-18).
+- Visibility depends only on the product's published revision (status and effective dates), never on the provider's current status (OQ-17).
 
-`GET /api/v1/products/{slug}` → 200, or 404 `not_found` for unknown, draft, suspended or retired products.
+`GET /api/v1/products/{slug}` → 200, or 404 `not_found` for unknown, draft, suspended or retired products, products outside their effective dates, and malformed slugs.
 
 Body: the list fields plus `coverages[]` (`code`, `name`, `limit`, `basis`, `notes`), `exclusions[]` (`summary`, `is_summary`), `conditions[]` (`kind`, `description`), `policy_term_years`, `premium_term_years`, `entry_age`, `waiting_period_days`, `payment_frequencies`, `effective_from`, `effective_to`, `sources[]` (`type`, `title`, `url`, `document_date`, `retrieved_at`), `contact` (OQ-03), `published_revision` (number of the revision shown), and `disclaimer`. Public responses never include `working_version`.
+
+As implemented in M13:
+
+- `coverages[].limit` is an object: `unit`, `amount_satang`, `value` (decimal string, count or percent units only), `text` (`{"th","en"}` or `null`), `sub_limit_satang`, `copay_bps`, `deductible_satang`; each may be `null`.
+- `entry_age` is `{"min","max","basis"}`; `basis` is `last_birthday` or `next_birthday`.
+- `sources[]` also carries `document_ref` and `publisher` (a source may have a document reference instead of a URL).
+- `is_en_translation` (INS-28) tells the client to show that the English text is a translation.
+- `contact` (OQ-03, interim) is `{"phone","url"}`: the insurer's own external contact details as frozen in the published revision, each possibly `null`. SafeInSiam collects no contact data.
+- `conditions` is `[]` until premium conditions arrive (M14).
+- `disclaimer` is `null` until the SEC-07 texts are finalised with legal review; M13 responses carry no premium or tax figures.
 
 `sources[]`, like every other field, comes from the published revision: it is the source metadata captured when that revision was published, not the current source record. Later edits to a source record do not appear here until the product publishes a new revision (INS-32).
 
@@ -131,7 +148,7 @@ The figures above illustrate the shape only. They were worked out with the candi
 
 ### 2.5 Contact requests (blocked on OQ-03 and legal review)
 
-`POST /api/v1/quote-requests` → 201. **Not built until OQ-03 is decided and SEC-01/SEC-02 review is complete.**
+`POST /api/v1/quote-requests` → 201. **Not built until OQ-03 is decided and SEC-01/SEC-02 (legal and PDPA) review is complete.** Confirmed blocked on 2026-12-03; the route does not exist (404).
 
 Request: `product_slug`, `name`, `phone` or `email`, `preferred_language`, `consent` (`{"privacy_notice_version":"…","accepted":true}`). No health, income or ID-number fields. Response: `{"id":"…","status":"received"}`. Rate-limited (429 `too_many_requests`; mechanism: OQ-19).
 

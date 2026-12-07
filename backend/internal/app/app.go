@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Nichax-sk/safeinsiam/internal/catalog"
 	"github.com/Nichax-sk/safeinsiam/internal/config"
 	"github.com/Nichax-sk/safeinsiam/internal/database"
 	"github.com/Nichax-sk/safeinsiam/internal/health"
@@ -38,7 +39,8 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	defer dbPool.Close()
 	logger.Info("database connected")
 
-	handler, err := newHandler(logger, cfg.HTTP, dbPool)
+	catalogHandler := catalog.NewHandler(catalog.NewRepository(dbPool))
+	handler, err := newHandler(logger, cfg.HTTP, dbPool, catalogHandler.Register)
 	if err != nil {
 		return fmt.Errorf("configure router: %w", err)
 	}
@@ -69,8 +71,14 @@ func Run(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 
 // newHandler builds the HTTP handler: the router, with successful health
 // checks logged at Debug and the configured CORS origins and trusted
-// proxies, plus the health endpoints. Its only error is NewRouter's.
-func newHandler(logger *slog.Logger, httpCfg config.HTTP, db health.Pinger) (http.Handler, error) {
+// proxies, plus the health endpoints. Each of v1Routes registers feature
+// routes on the /api/v1 group. Its only error is NewRouter's.
+func newHandler(
+	logger *slog.Logger,
+	httpCfg config.HTTP,
+	db health.Pinger,
+	v1Routes ...func(gin.IRoutes),
+) (http.Handler, error) {
 	router, err := httpapi.NewRouter(httpapi.Options{
 		Logger:             logger,
 		DebugRoutes:        health.Routes,
@@ -81,6 +89,9 @@ func newHandler(logger *slog.Logger, httpCfg config.HTTP, db health.Pinger) (htt
 		return nil, err
 	}
 	health.Register(router.Engine, db)
+	for _, register := range v1Routes {
+		register(router.V1)
+	}
 
 	return router.Engine, nil
 }

@@ -273,3 +273,20 @@ func TestWriteJSON(t *testing.T) {
 		t.Errorf("body = %s", got)
 	}
 }
+
+// TestWriteErrorSetsNoStore checks that error responses are never cacheable,
+// even when a handler set a cacheable Cache-Control before failing (OQ-18).
+func TestWriteErrorSetsNoStore(t *testing.T) {
+	for _, code := range []Code{CodeNotFound, CodeValidationFailed, CodeInternal, CodeServiceUnavailable} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Header("Cache-Control", "public, max-age=300")
+
+		WriteError(c, NewError(code, ""))
+
+		if got := rec.Header().Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want exactly no-store", code, got)
+		}
+	}
+}

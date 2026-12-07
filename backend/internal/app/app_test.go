@@ -531,3 +531,33 @@ func TestHandlerAppliesTrustedProxies(t *testing.T) {
 		t.Errorf("log entries = %v, want one with client_ip 203.0.113.7", entries)
 	}
 }
+
+// TestNewHandlerRegistersV1Routes checks that feature routes passed to
+// newHandler are served under /api/v1 behind the shared middleware, and
+// that without them /api/v1 still has no routes.
+func TestNewHandlerRegistersV1Routes(t *testing.T) {
+	register := func(v1 gin.IRoutes) {
+		v1.GET("/probe", func(c *gin.Context) { httpapi.WriteJSON(c, http.StatusOK, gin.H{"ok": true}) })
+	}
+
+	handler, err := newHandler(discardLogger(), config.HTTP{}, fakePinger{}, register)
+	if err != nil {
+		t.Fatalf("newHandler: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Request-ID") == "" ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("GET /api/v1/probe = %d, headers %v", rec.Code, rec.Header())
+	}
+
+	bare, err := newHandler(discardLogger(), config.HTTP{}, fakePinger{})
+	if err != nil {
+		t.Fatalf("newHandler: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	bare.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("without routes GET /api/v1/probe = %d, want 404", rec.Code)
+	}
+}

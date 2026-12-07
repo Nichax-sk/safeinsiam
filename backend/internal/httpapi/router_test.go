@@ -507,3 +507,30 @@ func TestRequestLoggerUnmatchedRoute(t *testing.T) {
 		t.Errorf("unexpected entry for unmatched route: %v", entry)
 	}
 }
+
+// TestRouterErrorsAreNoStore checks the router's own error responses (404,
+// 405, recovered panic) carry Cache-Control: no-store, and successful
+// responses get no Cache-Control from the router.
+func TestRouterErrorsAreNoStore(t *testing.T) {
+	r, _ := testRouter(t)
+	r.V1.GET("/ok", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	r.V1.GET("/panic", func(*gin.Context) { panic("boom") })
+
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		cache        string
+	}{
+		{http.MethodGet, "/api/v1/ok", http.StatusNoContent, ""},
+		{http.MethodGet, "/api/v1/missing", http.StatusNotFound, "no-store"},
+		{http.MethodPost, "/api/v1/ok", http.StatusMethodNotAllowed, "no-store"},
+		{http.MethodGet, "/api/v1/panic", http.StatusInternalServerError, "no-store"},
+	} {
+		rec := httptest.NewRecorder()
+		r.Engine.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.status || rec.Header().Get("Cache-Control") != tc.cache {
+			t.Errorf("%s %s = %d Cache-Control %q; want %d %q",
+				tc.method, tc.path, rec.Code, rec.Header().Get("Cache-Control"), tc.status, tc.cache)
+		}
+	}
+}
